@@ -128,7 +128,11 @@ async def get_research_run_result(
     )
 
 
-@router.post("/runs/{run_id}/resume", response_model=RunStatusResponse, status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/runs/{run_id}/resume",
+    response_model=RunStatusResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
 async def resume_research_run(
     run_id: uuid.UUID,
     background_tasks: BackgroundTasks,

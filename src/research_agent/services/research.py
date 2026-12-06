@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import delete, select
@@ -82,7 +82,7 @@ async def execute_research_run(run_id: uuid.UUID, *, resume: bool = False) -> No
 
         run.status = RunStatus.running.value
         if run.started_at is None:
-            run.started_at = datetime.now(timezone.utc)
+            run.started_at = datetime.now(UTC)
         run.error_message = None
         await session.commit()
 
@@ -122,7 +122,7 @@ async def execute_research_run(run_id: uuid.UUID, *, resume: bool = False) -> No
             if error or not report or not report_markdown:
                 run.status = RunStatus.failed.value
                 run.error_message = error or "Research finished without a report"
-                run.finished_at = datetime.now(timezone.utc)
+                run.finished_at = datetime.now(UTC)
                 await session.commit()
                 return
 
@@ -196,15 +196,15 @@ async def execute_research_run(run_id: uuid.UUID, *, resume: bool = False) -> No
                 )
             )
             run.status = RunStatus.completed.value
-            run.finished_at = datetime.now(timezone.utc)
+            run.finished_at = datetime.now(UTC)
             run.error_message = None
             await session.commit()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("Research run %s failed", run_id)
             run = await get_run(session, run_id)
             if run is None:
                 return
             run.status = RunStatus.failed.value
             run.error_message = str(exc)
-            run.finished_at = datetime.now(timezone.utc)
+            run.finished_at = datetime.now(UTC)
             await session.commit()

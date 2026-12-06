@@ -50,7 +50,11 @@ def fake_pipeline(monkeypatch):
                         content="Pro plan costs $20.",
                         citation_urls=["https://a.example/pricing", "https://invented.example/x"],
                     ),
-                    nodes.ReportSection(heading="Positioning", content="Premium.", citation_urls=[]),
+                    nodes.ReportSection(
+                        heading="Positioning",
+                        content="Premium.",
+                        citation_urls=[],
+                    ),
                 ],
             ),
             nodes.VerificationResult: nodes.VerificationResult(
@@ -111,7 +115,11 @@ def test_check_report_flags_problems():
     report = {
         "executive_summary": "x",
         "sections": [
-            {"heading": "Pricing", "citations": [{"url": "https://ghost.example"}], "verified": False}
+            {
+                "heading": "Pricing",
+                "citations": [{"url": "https://ghost.example"}],
+                "verified": False,
+            }
         ],
         "sources": [],
     }
