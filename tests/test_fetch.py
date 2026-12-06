@@ -2,7 +2,12 @@ import httpx
 import pytest
 
 from research_agent.agent.tools import fetch as fetch_module
-from research_agent.agent.tools.fetch import UnsafeURLError, assert_public_url, extract_text, fetch_url
+from research_agent.agent.tools.fetch import (
+    UnsafeURLError,
+    assert_public_url,
+    extract_text,
+    fetch_url,
+)
 
 
 @pytest.mark.parametrize(

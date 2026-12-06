@@ -5,6 +5,7 @@ import ipaddress
 import logging
 import socket
 from html.parser import HTMLParser
+from typing import ClassVar
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -57,7 +58,16 @@ async def assert_public_url(url: str) -> None:
 
 
 class _TextExtractor(HTMLParser):
-    _SKIP = {"script", "style", "noscript", "svg", "head", "nav", "footer", "form"}
+    _SKIP: ClassVar[set[str]] = {
+        "script",
+        "style",
+        "noscript",
+        "svg",
+        "head",
+        "nav",
+        "footer",
+        "form",
+    }
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -123,7 +133,8 @@ async def fetch_url(url: str, *, max_chars: int = 6000) -> dict[str, str | None]
                     continue
                 response.raise_for_status()
 
-                content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
+                raw_type = response.headers.get("content-type", "")
+                content_type = raw_type.split(";")[0].strip().lower()
                 if content_type not in ALLOWED_CONTENT_TYPES:
                     raise UnsafeURLError(f"Content type not allowed: {content_type or 'unknown'}")
 
@@ -134,7 +145,8 @@ async def fetch_url(url: str, *, max_chars: int = 6000) -> dict[str, str | None]
                     chunks.append(chunk)
                     if size >= MAX_BYTES:
                         break
-                body = b"".join(chunks)[:MAX_BYTES].decode(response.encoding or "utf-8", errors="replace")
+                encoding = response.encoding or "utf-8"
+                body = b"".join(chunks)[:MAX_BYTES].decode(encoding, errors="replace")
 
                 title, text = extract_text(body, content_type)
                 return {"url": str(response.url), "title": title, "text": text[:max_chars]}

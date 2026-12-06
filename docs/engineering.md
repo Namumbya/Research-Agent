@@ -7,6 +7,7 @@
 | Package / env manager | [uv](https://docs.astral.sh/uv/) |
 | Project metadata | `pyproject.toml` |
 | Runtime | Python 3.12+ |
+| Lint | ruff |
 | Tests | pytest |
 | Migrations | Alembic |
 | Containers | Docker Compose |
@@ -16,8 +17,10 @@ Common commands (once the skeleton exists):
 ```bash
 uv sync
 uv run uvicorn research_agent.main:app --reload
-uv run pytest
+uv run python -m ruff check src tests
+uv run python -m pytest
 uv run alembic upgrade head
+uv build
 ```
 
 ## Repository layout

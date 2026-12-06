@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -149,7 +149,7 @@ async def gather_evidence(state: ResearchState) -> dict[str, Any]:
                     }
                 )
             step["status"] = "done"
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("Tavily search failed for query=%s", query)
             step["status"] = "failed"
             step["error"] = str(exc)
@@ -187,12 +187,12 @@ async def fetch_pages(state: ResearchState) -> dict[str, Any]:
     async def _read(item: dict[str, Any]) -> None:
         try:
             page = await fetch_url(item["url"], max_chars=settings.page_fetch_chars)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Fetch failed for %s: %s", item["url"], exc)
             item["fetch_error"] = str(exc)[:200]
             return
         item["content"] = page["text"]
-        item["fetched_at"] = datetime.now(timezone.utc).isoformat()
+        item["fetched_at"] = datetime.now(UTC).isoformat()
         if page.get("title") and not item.get("title"):
             item["title"] = page["title"]
 
@@ -219,7 +219,8 @@ def _report_to_markdown(report: dict[str, Any]) -> str:
         citations = section.get("citations") or []
         if citations:
             lines.append("")
-            lines.append("Sources: " + ", ".join(c.get("url", "") for c in citations if c.get("url")))
+            urls = [c.get("url", "") for c in citations if c.get("url")]
+            lines.append("Sources: " + ", ".join(urls))
         lines.append("")
 
     if report.get("key_findings"):
@@ -391,7 +392,7 @@ async def cite_and_verify(state: ResearchState) -> dict[str, Any]:
                 if not verdict.supported:
                     section["unsupported_claims"] = verdict.unsupported_claims
             meta["verified"] = True
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("Claim verification failed; report left unverified")
 
     unverified = [s for s in sections if s.get("verified") is False]
