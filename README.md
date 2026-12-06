@@ -33,6 +33,7 @@ API service that turns a business research brief into a sourced, structured repo
 | [docs/roadmap.md](docs/roadmap.md) | Delivery milestones |
 | [docs/engineering.md](docs/engineering.md) | Layout, tooling, testing, release checklist |
 | [docs/decisions.md](docs/decisions.md) | Architecture / product decisions |
+| [docs/sample-runs/](docs/sample-runs/) | Two real reports, and what the citation check caught |
 
 ## Local setup
 
