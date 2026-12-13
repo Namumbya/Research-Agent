@@ -106,3 +106,7 @@ Example:
   "metadata": {}
 }
 ```
+
+## License
+
+[MIT](LICENSE)
