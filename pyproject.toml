@@ -3,6 +3,8 @@ name = "research-agent"
 version = "0.1.0"
 description = "API research agent for business automation (LangGraph, OpenAI, FastAPI, PostgreSQL)."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115.0",
