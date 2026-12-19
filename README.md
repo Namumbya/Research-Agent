@@ -53,7 +53,19 @@ docker compose up --build
 
 Day-to-day: `docker compose up` (add `--build` after dependency or Dockerfile changes). `docker compose down` to stop.
 
-### Run API without Docker (DB still via Compose)
+### Run the Streamlit UI (optional)
+
+With the API running on `http://localhost:8000`, install the optional UI dependency and launch the workbench in a second terminal:
+
+```bash
+uv sync --extra ui
+uv run python -m streamlit run ui/app.py
+```
+
+- UI: http://localhost:8501
+- Reads `API_KEYS` and `RESEARCH_AGENT_API_URL` (default `http://localhost:8000`) from `.env`, or override them in the sidebar.
+
+### Run API without Docker (macOS / Linux; DB still via Compose)
 
 ```bash
 docker compose up postgres -d
@@ -61,10 +73,12 @@ uv run alembic upgrade head
 uv run uvicorn research_agent.main:app --reload --port 8000
 ```
 
+*(On Windows, run the API via `docker compose up --build` because `psycopg` async does not support Windows' default `ProactorEventLoop`.)*
+
 ### Tests
 
 ```bash
-uv run pytest
+uv run python -m pytest
 ```
 
 ### Example research request
