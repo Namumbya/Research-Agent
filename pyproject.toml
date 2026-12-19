@@ -61,5 +61,14 @@ ignore = [
     "B008", # FastAPI Depends/Security defaults are intentional
 ]
 
+[tool.ruff.lint.isort]
+# The repo's alembic/ folder is not the alembic package.
+known-third-party = ["alembic"]
+
 [project.scripts]
 research-agent = "research_agent.main:run"
+
+[project.optional-dependencies]
+ui = [
+    "streamlit>=1.40.0",
+]

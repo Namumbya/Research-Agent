@@ -79,7 +79,7 @@ Response `202 Accepted`:
   "finished_at": null,
   "error_message": null,
   "progress": {
-    "current_node": "gather_loop",
+    "current_node": "gather_evidence",
     "tool_calls": 3,
     "evidence_count": 5
   }
@@ -106,6 +106,8 @@ Response `202 Accepted`:
 }
 ```
 
+- `sources` lists only the pages the report cites. Every gathered page is still stored, with a `cited` flag.
+- `report.verification_summary.status` is `checked`, `failed`, `skipped` or `nothing_to_check`. A section's `verified` is `true`, `false` (not supported, or no verdict returned) or `null` (not checked).
 - `409` if the run is not completed yet
 - `404` if the run does not exist
 - Failed runs: use the status endpoint (`error_message`); do not return a fake success body here

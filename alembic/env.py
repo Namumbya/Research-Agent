@@ -11,8 +11,8 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from research_agent.core.config import get_settings
-from research_agent.db.base import Base
 from research_agent.db import models  # noqa: F401
+from research_agent.db.base import Base
 
 config = context.config
 

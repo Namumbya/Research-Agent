@@ -45,3 +45,15 @@ async def test_research_rejects_short_topic(app):
             json={"topic": "short"},
         )
     assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_list_and_events_require_api_key(app):
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        list_resp = await client.get("/v1/research/runs")
+        events_resp = await client.get(
+            "/v1/research/runs/00000000-0000-0000-0000-000000000000/events"
+        )
+    assert list_resp.status_code == 401
+    assert events_resp.status_code == 401

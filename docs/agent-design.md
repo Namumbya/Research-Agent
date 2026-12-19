@@ -1,6 +1,6 @@
 # Agent design
 
-LangGraph workflow for research runs. The graph is intentional and budgeted — not an unbounded ReAct loop.
+LangGraph workflow for research runs. The graph is intentional and budgeted, not an unbounded ReAct loop. It has one decision point: when verification flags sections, the run goes back for targeted evidence once.
 
 ## Graph
 
@@ -11,37 +11,43 @@ START
   → gather_evidence      (search; budgeted)
   → fetch_pages          (read seed URLs + top hits; SSRF-safe)
   → synthesize_report
-  → cite_and_verify      (cheap model checks each section against cited text)
-  → finalize_report
+  → cite_and_verify      (cheap model checks sections, summary and key findings against cited text)
+      ├─ sections flagged, retries and tool budget left → plan_gap_fill
+      │     ├─ new queries → gather_evidence → fetch_pages → synthesize_report → cite_and_verify
+      │     └─ nothing new to search → finalize_report
+      └─ otherwise → finalize_report
 END
 ```
 
 | Node | Responsibility |
 | --- | --- |
-| `normalize_brief` | Validate input; apply defaults (audience, depth, language). |
-| `plan_research` | Produce questions, search queries, and success criteria. |
-| `gather_loop` | Run the next planned tool calls; append evidence. |
-| `synthesize` | Draft findings from evidence only. |
-| `cite_and_verify` | Attach citations; flag unsupported claims; optionally re-gather. |
+| `normalize_brief` | Validate input; apply defaults (audience, depth, goals, constraints, seed URLs). |
+| `plan_research` | Turn the brief into search steps, capped by depth. |
+| `gather_evidence` | Run pending search steps within `MAX_TOOL_CALLS`; append de-duplicated evidence. |
+| `fetch_pages` | Read seed URLs and top hits within the run-wide `MAX_PAGE_FETCHES`; failed pages are not retried. |
+| `synthesize_report` | Draft the report from evidence only; drop citations to URLs not in evidence. |
+| `cite_and_verify` | Give every section and the summary an explicit status: supported, not supported (or no verdict), or not checked. |
+| `plan_gap_fill` | For each flagged section, add one search built from its unsupported claim. Runs at most `MAX_VERIFY_RETRIES` times. |
 | `finalize_report` | Emit canonical JSON + Markdown; mark the run complete. |
+
+Routing after `cite_and_verify` goes to `plan_gap_fill` only when verification ran (`status = checked`), at least one section is flagged, `verify_retries < MAX_VERIFY_RETRIES` and tool calls remain. A failed or skipped verification never triggers a retry: there is nothing to act on.
 
 ## State
 
 ```python
-class ResearchState(TypedDict):
+class ResearchState(TypedDict, total=False):
     run_id: str
-    brief: dict                 # topic, goals, constraints, audience, depth
-    plan: list[dict]            # steps / queries / status
-    evidence: list[dict]        # url, title, snippet, fetched_at, tool
-    draft: dict                 # sections in progress
-    gaps: list[str]
-    report: dict | None
+    brief: dict  # topic, goals, constraints, audience, depth, seed_urls
+    plan: list[dict]  # question, query, status; gap-fill steps have gap_fill=True
+    evidence: list[dict]  # url, title, snippet, content, fetched_at, tool, query
+    report: dict | None  # sections, summary, sources, verification_summary
     report_markdown: str | None
     error: str | None
-    meta: dict                  # step_count, tool_calls, token_usage
+    meta: dict  # tool_calls, page_fetch_attempts, verify_retries, gap_queries
+    current_node: str
 ```
 
-This document is the contract for state shape until the TypedDict / Pydantic models land in code. Keep them aligned.
+The code version lives in `src/research_agent/agent/state.py`. Keep the two aligned.
 
 ## Tools (MVP)
 
@@ -54,9 +60,12 @@ Later candidates: `internal_rag_search`, `crm_lookup`, time-bounded news APIs.
 
 ## Budgets
 
-- `MAX_TOOL_CALLS` (default 12)
-- `MAX_GATHER_ITERATIONS` (default 5)
-- Wall-clock timeout via `MAX_RUN_MINUTES`
+- `MAX_TOOL_CALLS` (default 12): searches across the whole run, gap-fill included
+- `MAX_GATHER_ITERATIONS` (default 5): caps planned search steps by depth
+- `MAX_PAGE_FETCHES` (default 6): page reads across the whole run, gap-fill included
+- `MAX_VERIFY_RETRIES` (default 1): gap-fill passes after verification; 0 turns it off
+- `MAX_GAP_QUERIES` (default 3): searches per gap-fill pass
+- `MAX_RUN_MINUTES` is defined but not enforced yet
 - Tool calls should reference a plan step for traceability
 - Invented URLs are not allowed; verification catches unsupported claims
 
