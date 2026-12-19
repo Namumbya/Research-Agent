@@ -9,7 +9,10 @@ from research_agent.agent.nodes import (
     finalize_report,
     gather_evidence,
     normalize_brief,
+    plan_gap_fill,
     plan_research,
+    route_after_gap_plan,
+    route_after_verify,
     synthesize_report,
 )
 from research_agent.agent.state import ResearchState
@@ -27,6 +30,7 @@ def build_research_graph(checkpointer: BaseCheckpointSaver | None = None):
     graph.add_node("synthesize_report", synthesize_report)
     graph.add_node("cite_and_verify", cite_and_verify)
     graph.add_node("finalize_report", finalize_report)
+    graph.add_node("plan_gap_fill", plan_gap_fill)
 
     graph.add_edge(START, "normalize_brief")
     graph.add_edge("normalize_brief", "plan_research")
@@ -34,7 +38,18 @@ def build_research_graph(checkpointer: BaseCheckpointSaver | None = None):
     graph.add_edge("gather_evidence", "fetch_pages")
     graph.add_edge("fetch_pages", "synthesize_report")
     graph.add_edge("synthesize_report", "cite_and_verify")
-    graph.add_edge("cite_and_verify", "finalize_report")
+    # The one decision point: flagged sections send the run back for targeted
+    # searches, at most MAX_VERIFY_RETRIES times and within the tool budget.
+    graph.add_conditional_edges(
+        "cite_and_verify",
+        route_after_verify,
+        ["plan_gap_fill", "finalize_report"],
+    )
+    graph.add_conditional_edges(
+        "plan_gap_fill",
+        route_after_gap_plan,
+        ["gather_evidence", "finalize_report"],
+    )
     graph.add_edge("finalize_report", END)
     return graph.compile(checkpointer=checkpointer)
 

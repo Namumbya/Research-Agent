@@ -18,7 +18,7 @@ jobs:
         run: uv sync --locked
 
       - name: Ruff
-        run: uv run python -m ruff check src tests
+        run: uv run python -m ruff check src tests ui
 
       - name: Pytest
         run: uv run python -m pytest

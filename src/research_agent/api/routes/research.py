@@ -11,14 +11,47 @@ from research_agent.db.session import get_db_session
 from research_agent.schemas.research import (
     ResearchBriefCreate,
     RunCreateResponse,
+    RunEventOut,
+    RunEventsResponse,
+    RunListResponse,
     RunProgress,
     RunResultResponse,
     RunStatusResponse,
+    RunSummaryOut,
     SourceOut,
 )
-from research_agent.services.research import create_run, execute_research_run, get_run
+from research_agent.services.research import (
+    create_run,
+    execute_research_run,
+    get_run,
+    get_run_events,
+    list_runs,
+)
 
 router = APIRouter(prefix="/v1/research", tags=["research"])
+
+
+@router.get("/runs", response_model=RunListResponse)
+async def list_research_runs(
+    limit: int = 20,
+    session: AsyncSession = Depends(get_db_session),
+    _: str = Depends(require_api_key),
+) -> RunListResponse:
+    runs = await list_runs(session, limit=max(1, min(limit, 100)))
+    return RunListResponse(
+        runs=[
+            RunSummaryOut(
+                run_id=run.id,
+                topic=str((run.brief or {}).get("topic", "")),
+                depth=str((run.brief or {}).get("depth", "standard")),
+                audience=str((run.brief or {}).get("audience", "general")),
+                status=run.status,
+                created_at=run.created_at,
+                finished_at=run.finished_at,
+            )
+            for run in runs
+        ]
+    )
 
 
 @router.post("/runs", response_model=RunCreateResponse, status_code=status.HTTP_202_ACCEPTED)
@@ -57,9 +90,9 @@ async def get_research_run_status(
         steps = run.plan.get("steps") or []
         done = sum(1 for step in steps if step.get("status") == "done")
         progress = RunProgress(
-            current_node=None,
-            tool_calls=done,
-            evidence_count=len(run.sources or []),
+            current_node=run.plan.get("current_node"),
+            tool_calls=run.plan.get("tool_calls", done),
+            evidence_count=run.plan.get("evidence_count", len(run.sources or [])),
         )
 
     return RunStatusResponse(
@@ -121,9 +154,47 @@ async def get_research_run_result(
         status=run.status,
         report=run.report.report_json,
         report_markdown=run.report.report_markdown,
+        # Only pages the report cites. Runs saved before the `cited` flag existed
+        # have no flag, so all their sources are returned as before.
         sources=[
             SourceOut(id=source.id, url=source.url, title=source.title)
             for source in run.sources
+            if (source.raw_ref or {}).get("cited", True)
+        ],
+    )
+
+
+@router.get("/runs/{run_id}/events", response_model=RunEventsResponse)
+async def get_research_run_events(
+    run_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session),
+    _: str = Depends(require_api_key),
+) -> RunEventsResponse:
+    run = await get_run(session, run_id)
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "error": {
+                    "code": "not_found",
+                    "message": "Run not found",
+                    "details": {},
+                }
+            },
+        )
+    events = await get_run_events(session, run_id)
+    return RunEventsResponse(
+        run_id=run.id,
+        status=run.status,
+        events=[
+            RunEventOut(
+                id=event.id,
+                level=event.level,
+                event_type=event.event_type,
+                payload=event.payload,
+                created_at=event.created_at,
+            )
+            for event in events
         ],
     )
 

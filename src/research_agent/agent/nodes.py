@@ -50,6 +50,9 @@ class SectionVerdict(BaseModel):
 
 class VerificationResult(BaseModel):
     verdicts: list[SectionVerdict] = Field(default_factory=list)
+    summary_supported: bool | None = None
+    summary_unsupported_claims: list[str] = Field(default_factory=list)
+    unsupported_key_findings: list[str] = Field(default_factory=list)
 
 
 DEPTH_QUERY_LIMIT = {
@@ -182,7 +185,14 @@ async def fetch_pages(state: ResearchState) -> dict[str, Any]:
             evidence.insert(0, {"url": url, "title": None, "snippet": None, "tool": "seed"})
             known.add(url)
 
-    targets = [item for item in evidence if not item.get("content")][: settings.max_page_fetches]
+    # MAX_PAGE_FETCHES is a budget for the whole run, not per pass: a gap-fill
+    # pass only gets what the first pass left. Failed pages are not retried.
+    attempted = int(meta.get("page_fetch_attempts") or 0)
+    remaining = max(0, settings.max_page_fetches - attempted)
+    targets = [
+        item for item in evidence if not item.get("content") and not item.get("fetch_error")
+    ][:remaining]
+    meta["page_fetch_attempts"] = attempted + len(targets)
 
     async def _read(item: dict[str, Any]) -> None:
         try:
@@ -204,17 +214,41 @@ async def fetch_pages(state: ResearchState) -> dict[str, Any]:
 
 
 def _report_to_markdown(report: dict[str, Any]) -> str:
+    sections = report.get("sections") or []
+    unverified_headings = [
+        s.get("heading", "Section") for s in sections if s.get("verified") is False
+    ]
+    summary_unverified = report.get("executive_summary_verified") is False
+    unchecked = any(s.get("verified") is None for s in sections) or (
+        report.get("executive_summary_verified") is None
+    )
     lines = [
         f"# {report.get('title', 'Research Report')}",
         "",
         "## Executive summary",
-        report.get("executive_summary", ""),
-        "",
     ]
-    for section in report.get("sections") or []:
+    if unchecked and not (summary_unverified or unverified_headings):
+        lines.append(
+            "> Verification notice: Some claims in this report were not checked against "
+            "the cited sources. Treat its figures as unverified."
+        )
+    elif summary_unverified or unverified_headings:
+        detail = (
+            f" Flagged sections: {', '.join(unverified_headings)}." if unverified_headings else ""
+        )
+        lines.append(
+            "> Verification notice: Not all claims in this report were fully supported "
+            f"by the cited sources.{detail} Review Risks / unknowns before acting on "
+            "unverified figures."
+        )
+    lines.extend([report.get("executive_summary", ""), ""])
+
+    for section in sections:
         lines.append(f"## {section.get('heading', 'Section')}")
         if section.get("verified") is False:
             lines.append("> Unverified: not fully supported by the cited sources.")
+        elif section.get("verified") is None:
+            lines.append("> Not checked against the cited sources.")
         lines.append(section.get("content", ""))
         citations = section.get("citations") or []
         if citations:
@@ -224,8 +258,11 @@ def _report_to_markdown(report: dict[str, Any]) -> str:
         lines.append("")
 
     if report.get("key_findings"):
+        flagged_findings = set(report.get("flagged_key_findings") or [])
         lines.append("## Key findings")
-        lines.extend(f"- {item}" for item in report["key_findings"])
+        for item in report["key_findings"]:
+            prefix = "[Unverified] " if item in flagged_findings else ""
+            lines.append(f"- {prefix}{item}")
         lines.append("")
 
     if report.get("risks_or_unknowns"):
@@ -282,8 +319,7 @@ async def synthesize_report(state: ResearchState) -> dict[str, Any]:
             ),
             HumanMessage(
                 content=(
-                    f"Brief:\n{json.dumps(brief, ensure_ascii=True)}\n\n"
-                    f"Evidence:\n{evidence_block}"
+                    f"Brief:\n{json.dumps(brief, ensure_ascii=True)}\n\nEvidence:\n{evidence_block}"
                 )
             ),
         ]
@@ -302,6 +338,8 @@ async def synthesize_report(state: ResearchState) -> dict[str, Any]:
     url_to_source = {source["url"]: source for source in sources}
 
     sections = []
+    cited_urls_ordered: list[str] = []
+    seen_cited: set[str] = set()
     for section in structured.sections:
         citations = []
         for url in section.citation_urls:
@@ -312,6 +350,9 @@ async def synthesize_report(state: ResearchState) -> dict[str, Any]:
                         "url": url,
                     }
                 )
+                if url not in seen_cited:
+                    seen_cited.add(url)
+                    cited_urls_ordered.append(url)
         sections.append(
             {
                 "heading": section.heading,
@@ -320,6 +361,15 @@ async def synthesize_report(state: ResearchState) -> dict[str, Any]:
             }
         )
 
+    cited_sources = [
+        {
+            "id": url_to_source[url]["id"],
+            "url": url,
+            "title": url_to_source[url].get("title"),
+        }
+        for url in cited_urls_ordered
+    ]
+
     report = {
         "title": structured.title,
         "executive_summary": structured.executive_summary,
@@ -327,10 +377,7 @@ async def synthesize_report(state: ResearchState) -> dict[str, Any]:
         "key_findings": structured.key_findings,
         "risks_or_unknowns": structured.risks_or_unknowns,
         "follow_up_questions": structured.follow_up_questions,
-        "sources": [
-            {"id": source["id"], "url": source["url"], "title": source.get("title")}
-            for source in sources
-        ],
+        "sources": cited_sources,
     }
     return {
         "report": report,
@@ -340,15 +387,87 @@ async def synthesize_report(state: ResearchState) -> dict[str, Any]:
     }
 
 
+def _gap_query(topic: str, section: dict[str, Any]) -> str:
+    claims = [
+        c
+        for c in section.get("unsupported_claims") or []
+        if c not in {"No supporting citation", "No verdict returned by the verifier"}
+    ]
+    focus = claims[0] if claims else str(section.get("heading") or "")
+    return f"{topic} {focus}".strip()[:200]
+
+
+def route_after_verify(state: ResearchState) -> str:
+    """Go back for more evidence once if checked sections failed and budget remains."""
+    settings = get_settings()
+    if state.get("error"):
+        return "finalize_report"
+    meta = state.get("meta") or {}
+    report = state.get("report") or {}
+    summary = report.get("verification_summary") or {}
+    if summary.get("status") != VERIFICATION_CHECKED or not summary.get("unverified_headings"):
+        return "finalize_report"
+    if int(meta.get("verify_retries") or 0) >= settings.max_verify_retries:
+        return "finalize_report"
+    if int(meta.get("tool_calls") or 0) >= settings.max_tool_calls:
+        return "finalize_report"
+    return "plan_gap_fill"
+
+
+def route_after_gap_plan(state: ResearchState) -> str:
+    """Skip another pass when there was nothing new to search for."""
+    return "gather_evidence" if (state.get("meta") or {}).get("gap_queries") else "finalize_report"
+
+
+async def plan_gap_fill(state: ResearchState) -> dict[str, Any]:
+    """Add one targeted search per unverified section, within the remaining budget."""
+    settings = get_settings()
+    brief = state.get("brief") or {}
+    report = state.get("report") or {}
+    plan = [dict(step) for step in state.get("plan") or []]
+    meta = dict(state.get("meta") or {})
+
+    remaining = max(0, settings.max_tool_calls - int(meta.get("tool_calls") or 0))
+    known = {step.get("query") for step in plan}
+    new_steps = []
+    for section in report.get("sections") or []:
+        if section.get("verified") is not False:
+            continue
+        query = _gap_query(str(brief.get("topic") or ""), section)
+        if not query or query in known:
+            continue
+        known.add(query)
+        new_steps.append(
+            {
+                "question": f"Find a primary source for: {section.get('heading')}",
+                "query": query,
+                "status": "pending",
+                "gap_fill": True,
+            }
+        )
+    new_steps = new_steps[: min(settings.max_gap_queries, remaining)]
+
+    meta["verify_retries"] = int(meta.get("verify_retries") or 0) + 1
+    meta["gap_queries"] = [step["query"] for step in new_steps]
+    return {"plan": plan + new_steps, "meta": meta, "current_node": "plan_gap_fill"}
+
+
+VERIFICATION_CHECKED = "checked"
+VERIFICATION_FAILED = "failed"
+VERIFICATION_SKIPPED = "skipped"
+VERIFICATION_NOTHING_TO_CHECK = "nothing_to_check"
+
 VERIFY_SYSTEM_PROMPT = (
-    "You audit research claims. For each item, decide whether the claims are supported "
-    "by the provided source text only. List any specific claims the sources do not "
-    "support. Be strict; ignore outside knowledge."
+    "You audit research claims. For each section, decide whether its claims are supported "
+    "by its provided cited source text only, and list any unsupported claims. "
+    "Also audit executive_summary (set summary_supported and summary_unsupported_claims) "
+    "and key_findings (list any unsupported findings verbatim in unsupported_key_findings) "
+    "against cited_sources only. Be strict; ignore outside knowledge."
 )
 
 
 async def cite_and_verify(state: ResearchState) -> dict[str, Any]:
-    """Check each report section against the text of the sources it cites."""
+    """Check report sections, summary, and key findings against cited source text."""
     settings = get_settings()
     report = state.get("report")
     if state.get("error") or not report:
@@ -359,7 +478,8 @@ async def cite_and_verify(state: ResearchState) -> dict[str, Any]:
     evidence_by_url = {item["url"]: item for item in state.get("evidence") or [] if item.get("url")}
     sections = report.get("sections") or []
 
-    payload = []
+    section_payload = []
+    all_cited_by_url: dict[str, dict[str, str]] = {}
     for index, section in enumerate(sections):
         cited = [
             {"url": c["url"], "text": _evidence_text(evidence_by_url[c["url"]], 2500)}
@@ -370,37 +490,98 @@ async def cite_and_verify(state: ResearchState) -> dict[str, Any]:
             section["verified"] = False
             section["unsupported_claims"] = ["No supporting citation"]
             continue
-        payload.append({"index": index, "claims": section.get("content"), "sources": cited})
+        for src in cited:
+            all_cited_by_url.setdefault(src["url"], src)
+        section_payload.append({"index": index, "claims": section.get("content"), "sources": cited})
+
+    audit_payload = {
+        "sections": section_payload,
+        "executive_summary": report.get("executive_summary", ""),
+        "key_findings": report.get("key_findings") or [],
+        "cited_sources": list(all_cited_by_url.values()),
+    }
 
     meta["verified"] = False
-    if payload and settings.verify_claims:
+    # Every status is explicit: True (supported), False (not supported or no
+    # verdict returned) or None (not checked because verification did not run).
+    status = VERIFICATION_SKIPPED
+    summary_supported: bool | None = None
+    summary_unsupported_claims: list[str] = []
+    flagged_key_findings: list[str] = []
+
+    if not section_payload:
+        status = VERIFICATION_NOTHING_TO_CHECK
+    elif settings.verify_claims:
         try:
             llm = get_chat_model(cheap=True).with_structured_output(VerificationResult)
             result: VerificationResult = await llm.ainvoke(
                 [
                     SystemMessage(content=VERIFY_SYSTEM_PROMPT),
-                    HumanMessage(content=json.dumps(payload, ensure_ascii=True)),
+                    HumanMessage(content=json.dumps(audit_payload, ensure_ascii=True)),
                 ]
             )
             verdicts = {v.index: v for v in result.verdicts}
-            for item in payload:
+            for item in section_payload:
+                section = sections[item["index"]]
                 verdict = verdicts.get(item["index"])
                 if verdict is None:
+                    # A missing verdict is not a pass.
+                    section["verified"] = False
+                    section["unsupported_claims"] = ["No verdict returned by the verifier"]
                     continue
-                section = sections[item["index"]]
                 section["verified"] = verdict.supported
                 if not verdict.supported:
                     section["unsupported_claims"] = verdict.unsupported_claims
+            summary_supported = result.summary_supported
+            summary_unsupported_claims = list(result.summary_unsupported_claims)
+            flagged_key_findings = list(result.unsupported_key_findings)
+            status = VERIFICATION_CHECKED
             meta["verified"] = True
         except Exception:
             logger.exception("Claim verification failed; report left unverified")
+            status = VERIFICATION_FAILED
+
+    if status != VERIFICATION_CHECKED and section_payload:
+        for item in section_payload:
+            sections[item["index"]]["verified"] = None
+        report.setdefault("risks_or_unknowns", []).append(
+            f"Claims were not checked against sources (verification {status})."
+        )
 
     unverified = [s for s in sections if s.get("verified") is False]
+    unchecked = [s for s in sections if s.get("verified") is None]
     for section in unverified:
         claims = "; ".join(section.get("unsupported_claims") or []) or "claims not supported"
         report.setdefault("risks_or_unknowns", []).append(
             f"Unverified: {section.get('heading')} ({claims})"
         )
+
+    if status == VERIFICATION_CHECKED and summary_supported is None:
+        summary_supported = False
+        summary_unsupported_claims = ["No verdict returned for the executive summary"]
+    if summary_unsupported_claims:
+        report.setdefault("risks_or_unknowns", []).append(
+            f"Unverified executive summary claims: {'; '.join(summary_unsupported_claims)}"
+        )
+    if flagged_key_findings:
+        report.setdefault("risks_or_unknowns", []).append(
+            f"Unverified key findings: {'; '.join(flagged_key_findings)}"
+        )
+
+    report["executive_summary_verified"] = summary_supported
+    report["summary_unsupported_claims"] = summary_unsupported_claims
+    report["flagged_key_findings"] = flagged_key_findings
+    report["verification_summary"] = {
+        "status": status,
+        "verified_sections": sum(1 for s in sections if s.get("verified") is True),
+        "total_sections": len(sections),
+        "unverified_headings": [s.get("heading", "Section") for s in unverified],
+        "unchecked_sections": len(unchecked),
+        "summary_verified": summary_supported,
+        "flagged_key_findings_count": len(flagged_key_findings),
+    }
+
+    meta["verification_status"] = status
     meta["unverified_sections"] = len(unverified)
     return {
         "report": report,

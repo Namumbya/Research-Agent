@@ -56,3 +56,31 @@ class RunResultResponse(BaseModel):
     report: dict[str, Any]
     report_markdown: str
     sources: list[SourceOut]
+
+
+class RunEventOut(BaseModel):
+    id: int
+    level: str
+    event_type: str
+    payload: dict[str, Any]
+    created_at: datetime
+
+
+class RunEventsResponse(BaseModel):
+    run_id: UUID
+    status: str
+    events: list[RunEventOut]
+
+
+class RunSummaryOut(BaseModel):
+    run_id: UUID
+    topic: str
+    depth: str
+    audience: str
+    status: str
+    created_at: datetime
+    finished_at: datetime | None = None
+
+
+class RunListResponse(BaseModel):
+    runs: list[RunSummaryOut]

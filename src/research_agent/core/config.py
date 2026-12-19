@@ -16,9 +16,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     api_keys: str = Field(default="dev-local-key-change-me")
 
-    database_url: str = (
-        "postgresql+psycopg://research:research@localhost:5432/research_agent"
-    )
+    database_url: str = "postgresql+psycopg://research:research@localhost:5432/research_agent"
 
     # Any OpenAI-compatible provider works (OpenAI, Gemini, Groq, DeepSeek, OpenRouter).
     # The legacy OPENAI_* names are still accepted.
@@ -45,6 +43,10 @@ class Settings(BaseSettings):
     max_page_fetches: int = 6
     page_fetch_chars: int = 6000
     verify_claims: bool = True
+    # After verification flags sections, search again for those claims at most
+    # this many times. 0 turns the gap-fill step off.
+    max_verify_retries: int = 1
+    max_gap_queries: int = 3
 
     @property
     def api_key_set(self) -> set[str]:

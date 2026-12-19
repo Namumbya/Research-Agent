@@ -1,10 +1,26 @@
+import logging
+from contextlib import asynccontextmanager
+
 import uvicorn
 from fastapi import FastAPI
 
 from research_agent import __version__
+from research_agent.agent.checkpoint import close_checkpointer, get_checkpointer
 from research_agent.api.router import api_router
 from research_agent.core.config import get_settings
 from research_agent.core.logging import configure_logging
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    try:
+        await get_checkpointer()
+    except Exception:
+        logger.warning("Checkpointer initialization deferred; database unavailable at startup")
+    yield
+    await close_checkpointer()
 
 
 def create_app() -> FastAPI:
@@ -16,6 +32,7 @@ def create_app() -> FastAPI:
         version=__version__,
         docs_url="/docs",
         redoc_url="/redoc",
+        lifespan=lifespan,
     )
     app.include_router(api_router)
     return app
